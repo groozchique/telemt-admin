@@ -6,6 +6,19 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use toml_edit::{DocumentMut, Item, Table};
 
+/// Все вспомогательные таблицы `[access.user_*]` telemt, хранящие ключи по имени пользователя.
+const ACCESS_USER_TABLES: &[&str] = &[
+    "user_enabled",
+    "user_ad_tags",
+    "user_max_tcp_conns",
+    "user_expirations",
+    "user_data_quota",
+    "user_quota_periods",
+    "user_rate_limits",
+    "user_source_deny",
+    "user_max_unique_ips",
+];
+
 /// Параметры для генерации ссылки (host, port, tls_domain).
 #[derive(Debug, Clone)]
 pub struct TelemtLinkParams {
@@ -17,8 +30,20 @@ pub struct TelemtLinkParams {
 /// Минимальная структура для чтения нужных полей telemt.
 #[derive(Debug, Deserialize)]
 struct TelemtConfigRaw {
+    general: Option<GeneralSection>,
     server: Option<ServerSection>,
     censorship: Option<CensorshipSection>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GeneralSection {
+    links: Option<GeneralLinksSection>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GeneralLinksSection {
+    public_host: Option<String>,
+    public_port: Option<u16>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -29,8 +54,28 @@ struct ServerSection {
 
 #[derive(Debug, Deserialize)]
 struct ListenerEntry {
+    transport: Option<String>,
+    port: Option<u16>,
     announce: Option<String>,
     announce_ip: Option<String>,
+}
+
+impl ListenerEntry {
+    fn is_mtproxy(&self) -> bool {
+        self.transport
+            .as_deref()
+            .map(str::trim)
+            .is_none_or(|transport| {
+                transport.is_empty() || transport.eq_ignore_ascii_case("mtproxy")
+            })
+    }
+}
+
+fn non_empty_trimmed(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
 }
 
 #[derive(Debug, Deserialize)]
@@ -61,17 +106,37 @@ impl TelemtConfig {
         let parsed: TelemtConfigRaw = toml::from_str(&content)
             .map_err(|e| anyhow::anyhow!("Ошибка парсинга telemt конфига: {}", e))?;
 
-        let port = parsed.server.as_ref().and_then(|s| s.port).unwrap_or(443);
-
-        let host = parsed
+        let links_cfg = parsed.general.as_ref().and_then(|g| g.links.as_ref());
+        let listeners = parsed
             .server
             .as_ref()
-            .and_then(|s| s.listeners.as_ref())
-            .and_then(|list| {
-                list.iter()
-                    .find_map(|l| l.announce.clone().or(l.announce_ip.clone()))
+            .and_then(|s| s.listeners.as_deref())
+            .unwrap_or(&[]);
+
+        let port = links_cfg
+            .and_then(|l| l.public_port)
+            .or_else(|| {
+                listeners
+                    .iter()
+                    .filter(|l| l.is_mtproxy())
+                    .find_map(|l| l.port)
             })
-            .ok_or_else(|| anyhow::anyhow!("Не найден announce/announce_ip в server.listeners"))?;
+            .or_else(|| parsed.server.as_ref().and_then(|s| s.port))
+            .unwrap_or(443);
+
+        let host = links_cfg
+            .and_then(|l| non_empty_trimmed(l.public_host.as_deref()))
+            .or_else(|| {
+                listeners.iter().filter(|l| l.is_mtproxy()).find_map(|l| {
+                    non_empty_trimmed(l.announce.as_deref())
+                        .or_else(|| non_empty_trimmed(l.announce_ip.as_deref()))
+                })
+            })
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "Не найден general.links.public_host или announce/announce_ip в server.listeners"
+                )
+            })?;
 
         let tls_domain = parsed
             .censorship
@@ -195,7 +260,20 @@ impl TelemtConfig {
         let existed = users.contains_key(username);
         users.remove(username);
 
-        if existed {
+        let mut modified = existed;
+        for &table_name in ACCESS_USER_TABLES {
+            if let Some(table) = access.get_mut(table_name).and_then(Item::as_table_like_mut)
+                && table.remove(username).is_some()
+            {
+                modified = true;
+            }
+        }
+
+        if remove_user_web_profiles(&mut doc, username) {
+            modified = true;
+        }
+
+        if modified {
             let new_content = doc.to_string();
             self.write_atomic(&new_content)?;
             tracing::info!(username = username, "User removed from telemt config");
@@ -279,5 +357,305 @@ impl TelemtConfig {
             "telemt config written atomically"
         );
         Ok(())
+    }
+}
+
+/// Удаляет профили пользователя из `[[web.vhosts.profiles]]`, если это не оставит
+/// vhost пустым при `web.enabled = true`. Возвращает `true`, если конфиг изменился.
+fn remove_user_web_profiles(doc: &mut DocumentMut, username: &str) -> bool {
+    let Some(web) = doc.get_mut("web").and_then(Item::as_table_mut) else {
+        return false;
+    };
+    let web_enabled = web.get("enabled").and_then(Item::as_bool).unwrap_or(false);
+    let Some(vhosts) = web.get_mut("vhosts").and_then(Item::as_array_of_tables_mut) else {
+        return false;
+    };
+
+    let mut changed = false;
+    for vhost in vhosts.iter_mut() {
+        let Some(profiles_item) = vhost.get_mut("profiles") else {
+            continue;
+        };
+        match profiles_item {
+            Item::ArrayOfTables(profiles) => {
+                let matching: Vec<usize> = profiles
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(idx, profile)| {
+                        (profile.get("user").and_then(Item::as_str) == Some(username))
+                            .then_some(idx)
+                    })
+                    .collect();
+                if matching.is_empty() {
+                    continue;
+                }
+                if web_enabled && matching.len() >= profiles.len() {
+                    tracing::warn!(
+                        username = username,
+                        "Skipping removal of last WEB profile in telemt.toml: telemt rejects empty web.vhosts.profiles when web.enabled = true"
+                    );
+                    continue;
+                }
+                for idx in matching.into_iter().rev() {
+                    profiles.remove(idx);
+                }
+                changed = true;
+            }
+            Item::Value(toml_edit::Value::Array(profiles)) => {
+                let matching: Vec<usize> = profiles
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(idx, value)| {
+                        let user = value
+                            .as_inline_table()
+                            .and_then(|table| table.get("user"))
+                            .and_then(toml_edit::Value::as_str);
+                        (user == Some(username)).then_some(idx)
+                    })
+                    .collect();
+                if matching.is_empty() {
+                    continue;
+                }
+                if web_enabled && matching.len() >= profiles.len() {
+                    tracing::warn!(
+                        username = username,
+                        "Skipping removal of last WEB profile in telemt.toml: telemt rejects empty web.vhosts.profiles when web.enabled = true"
+                    );
+                    continue;
+                }
+                for idx in matching.into_iter().rev() {
+                    profiles.remove(idx);
+                }
+                changed = true;
+            }
+            _ => {}
+        }
+    }
+    changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::TelemtConfig;
+    use std::io::Write;
+    use tempfile::NamedTempFile;
+
+    fn write_temp_config(content: &str) -> NamedTempFile {
+        let mut file = NamedTempFile::new().unwrap();
+        file.write_all(content.as_bytes()).unwrap();
+        file
+    }
+
+    #[test]
+    fn read_link_params_prefers_general_links_public_host_and_port() {
+        let file = write_temp_config(
+            r#"
+[general.links]
+public_host = " public.example.com "
+public_port = 9443
+
+[server]
+port = 443
+
+[[server.listeners]]
+ip = "0.0.0.0"
+transport = "mtproxy"
+port = 8443
+announce = "listener.example.com"
+
+[censorship]
+tls_domain = "example.com"
+"#,
+        );
+        let cfg = TelemtConfig::new(file.path());
+        let params = cfg.read_link_params().unwrap();
+        assert_eq!(params.host, "public.example.com");
+        assert_eq!(params.port, 9443);
+        assert_eq!(params.tls_domain, "example.com");
+    }
+
+    #[test]
+    fn read_link_params_skips_web_transport_listeners() {
+        let file = write_temp_config(
+            r#"
+[server]
+port = 443
+
+[[server.listeners]]
+ip = "127.0.0.1"
+transport = "web"
+port = 18080
+announce = "web.example.com"
+
+[[server.listeners]]
+ip = "0.0.0.0"
+transport = "mtproxy"
+port = 8443
+announce = "mtproxy.example.com"
+
+[censorship]
+tls_domain = "example.com"
+"#,
+        );
+        let cfg = TelemtConfig::new(file.path());
+        let params = cfg.read_link_params().unwrap();
+        assert_eq!(params.host, "mtproxy.example.com");
+        assert_eq!(params.port, 8443);
+    }
+
+    #[test]
+    fn read_link_params_falls_back_to_server_port_and_default_443() {
+        let file = write_temp_config(
+            r#"
+[server]
+port = 1443
+
+[[server.listeners]]
+ip = "0.0.0.0"
+announce_ip = "203.0.113.10"
+
+[censorship]
+tls_domain = "example.com"
+"#,
+        );
+        let cfg = TelemtConfig::new(file.path());
+        let params = cfg.read_link_params().unwrap();
+        assert_eq!(params.host, "203.0.113.10");
+        assert_eq!(params.port, 1443);
+
+        let default_port_file = write_temp_config(
+            r#"
+[[server.listeners]]
+ip = "0.0.0.0"
+announce = "proxy.example.com"
+
+[censorship]
+tls_domain = "example.com"
+"#,
+        );
+        let params = TelemtConfig::new(default_port_file.path())
+            .read_link_params()
+            .unwrap();
+        assert_eq!(params.host, "proxy.example.com");
+        assert_eq!(params.port, 443);
+    }
+
+    #[test]
+    fn remove_user_cleans_up_access_tables_and_web_profiles() {
+        let file = write_temp_config(
+            r#"
+[access.users]
+tg_1 = "0123456789abcdef0123456789abcdef"
+tg_2 = "fedcba9876543210fedcba9876543210"
+
+[access.user_data_quota]
+tg_1 = 1048576
+tg_2 = 2097152
+
+[access.user_quota_periods]
+tg_1 = "monthly"
+tg_2 = "daily"
+
+[access.user_expirations]
+tg_1 = 2026-12-31T00:00:00Z
+
+[access.user_max_unique_ips]
+tg_1 = 3
+
+[access.user_max_tcp_conns]
+tg_1 = 10
+
+[web]
+enabled = true
+
+[[web.vhosts]]
+host = "web.example.com"
+
+[[web.vhosts.profiles]]
+user = "tg_1"
+secret_mode = "dd"
+
+[[web.vhosts.profiles]]
+user = "tg_2"
+secret_mode = "dd"
+"#,
+        );
+        let cfg = TelemtConfig::new(file.path());
+        assert!(cfg.remove_user("tg_1").unwrap());
+
+        let updated = std::fs::read_to_string(file.path()).unwrap();
+        let parsed: toml::Value = toml::from_str(&updated).unwrap();
+        assert!(parsed["access"]["users"].get("tg_1").is_none());
+        assert!(parsed["access"]["users"].get("tg_2").is_some());
+        assert!(parsed["access"]["user_data_quota"].get("tg_1").is_none());
+        assert!(parsed["access"]["user_quota_periods"].get("tg_1").is_none());
+        assert!(parsed["access"]["user_quota_periods"].get("tg_2").is_some());
+        assert!(parsed["access"]["user_expirations"].get("tg_1").is_none());
+        assert!(
+            parsed["access"]["user_max_unique_ips"]
+                .get("tg_1")
+                .is_none()
+        );
+        assert!(parsed["access"]["user_max_tcp_conns"].get("tg_1").is_none());
+        let profiles = parsed["web"]["vhosts"][0]["profiles"].as_array().unwrap();
+        assert_eq!(profiles.len(), 1);
+        assert_eq!(profiles[0]["user"].as_str(), Some("tg_2"));
+    }
+
+    #[test]
+    fn remove_user_preserves_last_web_profile_when_web_enabled() {
+        let file = write_temp_config(
+            r#"
+[access.users]
+tg_1 = "0123456789abcdef0123456789abcdef"
+
+[web]
+enabled = true
+
+[[web.vhosts]]
+host = "web.example.com"
+
+[[web.vhosts.profiles]]
+user = "tg_1"
+secret_mode = "dd"
+"#,
+        );
+        let cfg = TelemtConfig::new(file.path());
+        assert!(cfg.remove_user("tg_1").unwrap());
+
+        let updated = std::fs::read_to_string(file.path()).unwrap();
+        let parsed: toml::Value = toml::from_str(&updated).unwrap();
+        let profiles = parsed["web"]["vhosts"][0]["profiles"].as_array().unwrap();
+        assert_eq!(profiles.len(), 1);
+        assert_eq!(profiles[0]["user"].as_str(), Some("tg_1"));
+    }
+
+    #[test]
+    fn remove_user_removes_last_web_profile_when_web_disabled() {
+        let file = write_temp_config(
+            r#"
+[access.users]
+tg_1 = "0123456789abcdef0123456789abcdef"
+
+[web]
+enabled = false
+
+[[web.vhosts]]
+host = "web.example.com"
+
+[[web.vhosts.profiles]]
+user = "tg_1"
+secret_mode = "dd"
+"#,
+        );
+        let cfg = TelemtConfig::new(file.path());
+        assert!(cfg.remove_user("tg_1").unwrap());
+
+        let updated = std::fs::read_to_string(file.path()).unwrap();
+        let parsed: toml::Value = toml::from_str(&updated).unwrap();
+        let profiles = parsed["web"]["vhosts"][0]
+            .get("profiles")
+            .and_then(toml::Value::as_array);
+        assert!(profiles.is_none_or(Vec::is_empty));
     }
 }

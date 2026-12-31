@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use anyhow::anyhow;
@@ -13,6 +14,7 @@ use super::api_dto::{
     ApiUserInfo, CreateUserRequest, CreateUserResponse, HealthData, MeSelftestTop,
     RuntimeConnectionsSummaryTop, RuntimeEventsData, RuntimeGatesData, RuntimeInitializationData,
     SecurityPostureData, StatsSummaryData, SystemInfoData, UpstreamQualityTop, UserInfo,
+    UserQuotaListData,
 };
 use super::legacy::LegacyTelemtBackend;
 use super::mappers::{
@@ -25,7 +27,8 @@ use super::types::{
     TelemtUserActivity, TelemtUserInfo, TelemtUserLimits, TelemtUserPatch, WebProfileTarget,
 };
 use super::web_profiles::{
-    ReloadScheduler, RemovedProfile, patch_vhosts, restore_profiles, take_profiles, upsert_profile,
+    ReloadScheduler, RemovedProfile, emptied_vhost_labels, patch_vhosts, restore_profiles,
+    take_profiles, upsert_profile,
 };
 
 pub(crate) struct ApiTelemtBackend {
@@ -230,8 +233,10 @@ impl ApiTelemtBackend {
     /// пользователя, на которого ссылается профиль. Возвращает снятые профили.
     async fn remove_web_profiles(&self, username: &str) -> Vec<RemovedProfile> {
         let mut removed = Vec::new();
+        let mut emptied = Vec::new();
         let result = patch_vhosts(&self.client, |vhosts| {
             removed = take_profiles(vhosts, username);
+            emptied = emptied_vhost_labels(vhosts, &removed);
             Ok(!removed.is_empty())
         })
         .await;
@@ -245,11 +250,20 @@ impl ApiTelemtBackend {
             }
             Ok(false) => Vec::new(),
             Err(error) => {
-                tracing::warn!(
-                    username = username,
-                    error = %error,
-                    "Failed to remove WEB profile before user deletion"
-                );
+                if !emptied.is_empty() {
+                    tracing::warn!(
+                        username = username,
+                        vhosts = ?emptied,
+                        error = %error,
+                        "Cannot remove last WEB profile: telemt rejects empty web.vhosts.profiles when web.enabled = true; add another profile or disable web before deleting this user"
+                    );
+                } else {
+                    tracing::warn!(
+                        username = username,
+                        error = %error,
+                        "Failed to remove WEB profile before user deletion"
+                    );
+                }
                 Vec::new()
             }
         }
@@ -318,10 +332,14 @@ impl ApiTelemtBackend {
     ) -> Result<Option<TelemtUserInfo>, anyhow::Error> {
         let path = format!("/v1/users/{username}");
         match self.client.get_success::<ApiUserInfo>(&path).await {
-            Ok(response) => Ok(Some(map_api_user_info(
-                TelemtBackendMode::ControlApi,
-                response.data,
-            ))),
+            Ok(response) => {
+                let mut info = map_api_user_info(TelemtBackendMode::ControlApi, response.data);
+                if info.data_quota_bytes.is_some_and(|quota| quota > 0) {
+                    let quota_usage = self.fetch_user_quota_usage().await;
+                    apply_quota_usage_to_user_info(&mut info, username, quota_usage.as_ref());
+                }
+                Ok(Some(info))
+            }
             Err(error) => {
                 if let Some(api_error) = error.downcast_ref::<TelemtApiError>()
                     && api_error.status == StatusCode::NOT_FOUND
@@ -484,7 +502,34 @@ impl ApiTelemtBackend {
     }
 
     pub(crate) async fn user_limits(&self) -> Result<Vec<TelemtUserLimits>, anyhow::Error> {
-        Ok(map_user_limits(self.list_users().await?))
+        let mut limits = map_user_limits(self.list_users().await?);
+        let quota_usage = self.fetch_user_quota_usage().await;
+        apply_quota_usage_to_limits(&mut limits, quota_usage.as_ref());
+        Ok(limits)
+    }
+
+    async fn fetch_user_quota_usage(&self) -> Option<HashMap<String, u64>> {
+        match self
+            .client
+            .get_success::<UserQuotaListData>("/v1/stats/users/quota")
+            .await
+        {
+            Ok(response) => Some(
+                response
+                    .data
+                    .users
+                    .into_iter()
+                    .map(|entry| (entry.username, entry.used_bytes))
+                    .collect(),
+            ),
+            Err(error) => {
+                tracing::debug!(
+                    error = %error,
+                    "telemt API /v1/stats/users/quota unavailable; falling back to in-memory total_octets"
+                );
+                None
+            }
+        }
     }
 
     async fn list_users(&self) -> Result<Vec<ApiUserInfo>, anyhow::Error> {
@@ -704,5 +749,107 @@ impl ApiTelemtBackend {
         };
 
         (gates, me_selftest, upstream)
+    }
+}
+
+fn apply_quota_usage_to_limits(
+    limits: &mut [TelemtUserLimits],
+    quota_usage: Option<&HashMap<String, u64>>,
+) {
+    let Some(quota_usage) = quota_usage else {
+        return;
+    };
+    for user in limits {
+        if let Some(&used_bytes) = quota_usage.get(&user.username) {
+            user.total_octets = used_bytes;
+        }
+    }
+}
+
+fn apply_quota_usage_to_user_info(
+    info: &mut TelemtUserInfo,
+    username: &str,
+    quota_usage: Option<&HashMap<String, u64>>,
+) {
+    if let Some(&used_bytes) = quota_usage.and_then(|map| map.get(username)) {
+        info.total_octets = Some(used_bytes);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use super::{apply_quota_usage_to_limits, apply_quota_usage_to_user_info};
+    use crate::telemt_backend::types::{TelemtBackendMode, TelemtUserInfo, TelemtUserLimits};
+
+    #[test]
+    fn quota_usage_overlay_replaces_in_memory_total_octets() {
+        let mut limits = vec![
+            TelemtUserLimits {
+                username: "tg_1".to_string(),
+                expiration_rfc3339: None,
+                data_quota_bytes: Some(10_000),
+                total_octets: 200,
+            },
+            TelemtUserLimits {
+                username: "tg_2".to_string(),
+                expiration_rfc3339: None,
+                data_quota_bytes: Some(10_000),
+                total_octets: 9_000,
+            },
+            TelemtUserLimits {
+                username: "tg_3".to_string(),
+                expiration_rfc3339: None,
+                data_quota_bytes: None,
+                total_octets: 500,
+            },
+        ];
+        let quota_usage = HashMap::from([("tg_1".to_string(), 7_500), ("tg_2".to_string(), 0)]);
+
+        apply_quota_usage_to_limits(&mut limits, Some(&quota_usage));
+
+        assert_eq!(limits[0].total_octets, 7_500);
+        assert_eq!(limits[1].total_octets, 0);
+        assert_eq!(limits[2].total_octets, 500);
+    }
+
+    #[test]
+    fn quota_usage_none_preserves_fallback_total_octets() {
+        let mut limits = vec![TelemtUserLimits {
+            username: "tg_1".to_string(),
+            expiration_rfc3339: None,
+            data_quota_bytes: Some(10_000),
+            total_octets: 1_234,
+        }];
+
+        apply_quota_usage_to_limits(&mut limits, None);
+        assert_eq!(limits[0].total_octets, 1_234);
+    }
+
+    #[test]
+    fn quota_usage_overlay_updates_single_user_info() {
+        let mut info = TelemtUserInfo {
+            source: TelemtBackendMode::ControlApi,
+            user_ad_tag: None,
+            max_tcp_conns: None,
+            expiration_rfc3339: None,
+            data_quota_bytes: Some(10_000),
+            max_unique_ips: None,
+            current_connections: Some(1),
+            active_unique_ips: Some(1),
+            active_unique_ips_list: Vec::new(),
+            recent_unique_ips: Some(1),
+            recent_unique_ips_list: Vec::new(),
+            total_octets: Some(100),
+            links: Vec::new(),
+        };
+        let quota_usage = HashMap::from([("tg_7".to_string(), 4_200)]);
+
+        apply_quota_usage_to_user_info(&mut info, "tg_7", None);
+        assert_eq!(info.total_octets, Some(100));
+
+        apply_quota_usage_to_user_info(&mut info, "tg_7", Some(&quota_usage));
+        assert_eq!(info.total_octets, Some(4_200));
     }
 }

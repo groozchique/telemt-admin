@@ -210,3 +210,62 @@ pub(crate) struct RuntimeConnectionUserData {
     pub(crate) current_connections: u64,
     pub(crate) total_octets: u64,
 }
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct UserQuotaListData {
+    #[serde(default)]
+    pub(crate) users: Vec<ApiUserQuotaEntry>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct ApiUserQuotaEntry {
+    pub(crate) username: String,
+    pub(crate) used_bytes: u64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SuccessEnvelope, UserQuotaListData};
+
+    #[test]
+    fn deserializes_user_quota_list_envelope() {
+        let raw = r#"{
+            "data": {
+                "users": [
+                    {
+                        "username": "tg_42",
+                        "data_quota_bytes": 10737418240,
+                        "quota_period": "monthly",
+                        "quota_schedule_state": "active",
+                        "used_bytes": 5368709120,
+                        "last_reset_epoch_secs": 1761868800
+                    },
+                    {
+                        "username": "tg_99",
+                        "data_quota_bytes": 1048576,
+                        "quota_period": null,
+                        "quota_schedule_state": "disabled",
+                        "used_bytes": 0,
+                        "last_reset_epoch_secs": 0
+                    }
+                ]
+            },
+            "revision": "rev-123"
+        }"#;
+
+        let parsed: SuccessEnvelope<UserQuotaListData> = serde_json::from_str(raw).unwrap();
+        assert_eq!(parsed.revision, "rev-123");
+        assert_eq!(parsed.data.users.len(), 2);
+        assert_eq!(parsed.data.users[0].username, "tg_42");
+        assert_eq!(parsed.data.users[0].used_bytes, 5_368_709_120);
+        assert_eq!(parsed.data.users[1].username, "tg_99");
+        assert_eq!(parsed.data.users[1].used_bytes, 0);
+    }
+
+    #[test]
+    fn deserializes_empty_user_quota_list() {
+        let raw = r#"{"data": {"users": []}, "revision": "rev-0"}"#;
+        let parsed: SuccessEnvelope<UserQuotaListData> = serde_json::from_str(raw).unwrap();
+        assert!(parsed.data.users.is_empty());
+    }
+}

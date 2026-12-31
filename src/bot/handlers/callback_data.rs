@@ -69,6 +69,8 @@ pub enum CallbackAction {
     PromptInviteToken,
     /// Экран с текстом пожертвования из `[bot_messages] donation_text`.
     ShowDonation,
+    /// Отправляет новое сообщение с текстом пожертвования, не перезаписывая текущее.
+    ShowDonationMessage,
     /// Пользователь пишет сообщение администратору (обратная связь).
     PromptFeedback,
     /// Администратор отвечает пользователю на сообщение обратной связи.
@@ -162,6 +164,20 @@ pub enum CallbackAction {
     },
     /// Рассылка сообщения всем пользователям со статусом approved.
     PromptBroadcastApproved,
+    /// Подтверждение рассылки актуальных ссылок approved-пользователям.
+    PromptLinkBroadcast,
+    StartLinkBroadcast {
+        expires_at: i64,
+    },
+    ShowLinkBroadcastStatus {
+        job_id: i64,
+    },
+    ConfirmStopLinkBroadcast {
+        job_id: i64,
+    },
+    StopLinkBroadcast {
+        job_id: i64,
+    },
     ShowGroupsMenu,
     OpenGroupCard {
         group_id: i64,
@@ -201,6 +217,7 @@ impl CallbackAction {
             Self::ShowUsageGuide => "v1|user|guide".to_string(),
             Self::PromptInviteToken => "v1|user|invite".to_string(),
             Self::ShowDonation => "v1|user|donation".to_string(),
+            Self::ShowDonationMessage => "v1|user|donation|new".to_string(),
             Self::PromptFeedback => "v1|user|feedback".to_string(),
             Self::PromptFeedbackReply { tg_user_id } => {
                 format!("v1|admin|feedback|reply|{tg_user_id}")
@@ -271,6 +288,19 @@ impl CallbackAction {
                 format!("v1|req|reject|{request_id}|{page}")
             }
             Self::PromptBroadcastApproved => "v1|admin|broadcast".to_string(),
+            Self::PromptLinkBroadcast => "v1|admin|links_broadcast".to_string(),
+            Self::StartLinkBroadcast { expires_at } => {
+                format!("v1|admin|links_broadcast|start|{expires_at}")
+            }
+            Self::ShowLinkBroadcastStatus { job_id } => {
+                format!("v1|admin|links_broadcast|status|{job_id}")
+            }
+            Self::ConfirmStopLinkBroadcast { job_id } => {
+                format!("v1|admin|links_broadcast|stop_confirm|{job_id}")
+            }
+            Self::StopLinkBroadcast { job_id } => {
+                format!("v1|admin|links_broadcast|stop|{job_id}")
+            }
             Self::ShowGroupsMenu => "v1|admin|groups".to_string(),
             Self::OpenGroupCard { group_id } => format!("v1|admin|groups|open|{group_id}"),
             Self::PromptCreateGroup => "v1|admin|groups|create".to_string(),
@@ -312,6 +342,7 @@ impl CallbackAction {
             ["v1", "user", "guide"] => Some(Self::ShowUsageGuide),
             ["v1", "user", "invite"] => Some(Self::PromptInviteToken),
             ["v1", "user", "donation"] => Some(Self::ShowDonation),
+            ["v1", "user", "donation", "new"] => Some(Self::ShowDonationMessage),
             ["v1", "user", "feedback"] => Some(Self::PromptFeedback),
             ["v1", "admin", "feedback", "reply", tg_user_id] => Some(Self::PromptFeedbackReply {
                 tg_user_id: parse_i64(tg_user_id)?,
@@ -414,6 +445,25 @@ impl CallbackAction {
                 page: parse_i64(page)?.max(1),
             }),
             ["v1", "admin", "broadcast"] => Some(Self::PromptBroadcastApproved),
+            ["v1", "admin", "links_broadcast"] => Some(Self::PromptLinkBroadcast),
+            ["v1", "admin", "links_broadcast", "start", expires_at] => {
+                Some(Self::StartLinkBroadcast {
+                    expires_at: parse_i64(expires_at)?,
+                })
+            }
+            ["v1", "admin", "links_broadcast", "status", job_id] => {
+                Some(Self::ShowLinkBroadcastStatus {
+                    job_id: parse_i64(job_id)?,
+                })
+            }
+            ["v1", "admin", "links_broadcast", "stop_confirm", job_id] => {
+                Some(Self::ConfirmStopLinkBroadcast {
+                    job_id: parse_i64(job_id)?,
+                })
+            }
+            ["v1", "admin", "links_broadcast", "stop", job_id] => Some(Self::StopLinkBroadcast {
+                job_id: parse_i64(job_id)?,
+            }),
             ["v1", "admin", "groups"] => Some(Self::ShowGroupsMenu),
             ["v1", "admin", "groups", "open", group_id] => Some(Self::OpenGroupCard {
                 group_id: parse_i64(group_id)?,
@@ -548,7 +598,15 @@ mod tests {
             },
             CallbackAction::PromptImportUser,
             CallbackAction::PromptBroadcastApproved,
+            CallbackAction::PromptLinkBroadcast,
+            CallbackAction::StartLinkBroadcast {
+                expires_at: 1_700_000_000,
+            },
+            CallbackAction::ShowLinkBroadcastStatus { job_id: 13 },
+            CallbackAction::ConfirmStopLinkBroadcast { job_id: 13 },
+            CallbackAction::StopLinkBroadcast { job_id: 13 },
             CallbackAction::ShowDonation,
+            CallbackAction::ShowDonationMessage,
             CallbackAction::PromptFeedback,
             CallbackAction::PromptFeedbackReply {
                 tg_user_id: 5_000_000_001,
@@ -557,6 +615,10 @@ mod tests {
 
         for case in cases {
             let encoded = case.encode();
+            assert!(
+                encoded.len() <= 64,
+                "callback payload exceeds 64 bytes: {encoded}"
+            );
             assert_eq!(CallbackAction::decode(&encoded), Some(case));
         }
     }

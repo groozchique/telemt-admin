@@ -2,6 +2,7 @@
 
 mod admin;
 mod invite_tokens;
+mod link_broadcasts;
 mod migrations;
 mod registration;
 mod user_groups;
@@ -165,6 +166,7 @@ pub enum AdminActivityKind {
     TokenRevoked { token: String },
 }
 
+pub use link_broadcasts::{CreateLinkBroadcastResult, LinkBroadcastSummary};
 pub use user_groups::UserGroup;
 
 pub struct Db {
@@ -264,6 +266,12 @@ mod tests {
         assert!(tables.iter().any(|name| name == "bot_wizard_states"));
         assert!(tables.iter().any(|name| name == "user_groups"));
         assert!(tables.iter().any(|name| name == "user_group_members"));
+        assert!(tables.iter().any(|name| name == "link_broadcast_jobs"));
+        assert!(
+            tables
+                .iter()
+                .any(|name| name == "link_broadcast_recipients")
+        );
         Ok(())
     }
 

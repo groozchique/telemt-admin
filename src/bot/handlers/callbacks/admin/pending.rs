@@ -1,6 +1,8 @@
 use super::super::common::{ack_callback, admin_callback_target};
 use super::AdminActionResult;
-use crate::bot::handlers::actions::approve_request_and_build_link;
+use crate::bot::handlers::actions::{
+    approve_request_and_build_link, build_user_link_payload, send_link_payload,
+};
 use crate::bot::handlers::callback_data::CallbackAction;
 use crate::bot::handlers::screens::{admin_show_pending_requests_page, show_pending_request_card};
 use crate::bot::handlers::shared::{callback_message_target, require_admin_callback};
@@ -69,11 +71,8 @@ pub async fn handle(
                     .reply_markup(crate::bot::keyboards::pending_result_keyboard(page))
                     .await?;
             }
-            bot.send_message(
-                ChatId(request.tg_user_id),
-                state.config.user_link_message(&link),
-            )
-            .await?;
+            let payload = build_user_link_payload(&state.config, &link, false, None);
+            send_link_payload(bot, ChatId(request.tg_user_id), payload).await?;
             tracing::info!("Admin {} approved request #{}", admin_id, request_id);
             Ok(true)
         }

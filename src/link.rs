@@ -100,11 +100,24 @@ pub fn build_web_proxy_link(
     Some(format!("{prefix}?server={server}&secret={secret}"))
 }
 
+/// Преобразует `tg://proxy?...` / `tg://webproxy?...` в `https://t.me/...`,
+/// пригодный для Telegram inline URL-кнопки (`InlineKeyboardButton::url`).
+pub fn to_telegram_button_url(link: &str) -> Option<reqwest::Url> {
+    let normalized = if let Some(rest) = link.strip_prefix("tg://") {
+        format!("https://t.me/{rest}")
+    } else if link.starts_with("https://") || link.starts_with("http://") {
+        link.to_string()
+    } else {
+        return None;
+    };
+    reqwest::Url::parse(&normalized).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         build_fake_tls_secret, build_proxy_link, build_web_proxy_link, extract_user_secret,
-        generate_user_secret,
+        generate_user_secret, to_telegram_button_url,
     };
     use crate::config::{WebLinkScheme, WebSecretMode};
     use crate::telemt_cfg::TelemtLinkParams;
@@ -305,5 +318,35 @@ mod tests {
             link,
             "tg://proxy?server=proxy.example.com&port=443&secret=ee0123456789abcdef0123456789abcdef6578616d706c652e636f6d"
         );
+    }
+
+    #[test]
+    fn to_telegram_button_url_converts_tg_links_and_keeps_http() {
+        assert_eq!(
+            to_telegram_button_url("tg://proxy?server=proxy.example.com&port=443&secret=ee01")
+                .as_ref()
+                .map(reqwest::Url::as_str),
+            Some("https://t.me/proxy?server=proxy.example.com&port=443&secret=ee01")
+        );
+        assert_eq!(
+            to_telegram_button_url("tg://webproxy?server=lk.example.com&secret=dd01")
+                .as_ref()
+                .map(reqwest::Url::as_str),
+            Some("https://t.me/webproxy?server=lk.example.com&secret=dd01")
+        );
+        assert_eq!(
+            to_telegram_button_url("https://t.me/webproxy?server=lk.example.com&secret=dd01")
+                .as_ref()
+                .map(reqwest::Url::as_str),
+            Some("https://t.me/webproxy?server=lk.example.com&secret=dd01")
+        );
+    }
+
+    #[test]
+    fn to_telegram_button_url_rejects_invalid_inputs() {
+        assert_eq!(to_telegram_button_url(""), None);
+        assert_eq!(to_telegram_button_url("ftp://example.com/proxy"), None);
+        assert_eq!(to_telegram_button_url("proxy.example.com:443"), None);
+        assert_eq!(to_telegram_button_url("https://[invalid"), None);
     }
 }

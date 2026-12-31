@@ -8,6 +8,7 @@
 - `src/monitor.rs` — фоновый polling `telemt` control API и push-уведомления администраторам; дедупликация одинаковых алертов с интервалом 5 минут.
 - `src/user_notifications.rs` — фоновая проверка сроков и квот пользователей (`[user_notifications]`): расчёт порогов, уведомления пользователям, строки «срок / трафик» для `/link` и Mini App.
 - `src/db/user_notifications.rs` — отметки об отправленных уведомлениях о сроке и квоте (таблица `user_notifications`).
+- `src/db/link_broadcasts.rs` — персистентные задания и получатели рассылки актуальных ссылок (`link_broadcast_jobs`, `link_broadcast_recipients`).
 - `src/db.rs` — корневой модуль SQLite-слоя с общими типами и публичным API.
 - `src/db/migrations.rs` — мягкие миграции схемы и bootstrap БД.
 - `src/db/registration.rs` — заявки, пользователи и переходы `pending/approved/rejected/deleted`.
@@ -30,7 +31,7 @@
 - `src/bot/handlers/actions/service.rs` — orchestration для service panel, connections summary и service actions до передачи данных в presentation.
 - `src/bot/handlers/actions/users.rs` — orchestration пользовательской карточки, lookup-сценариев, auto-import существующего `telemt`-пользователя и изменения live-лимитов.
 - `src/bot/handlers/actions/access.rs` — approve/invite flow, выдача ссылок и правила auto-import/повторного invite для existing user.
-- `src/bot/handlers/actions/broadcast.rs` — рассылка approved-пользователям и итоговая сводка по доставке.
+- `src/bot/handlers/actions/broadcast.rs` — текстовая рассылка approved-пользователям и персистентная фоновая рассылка актуальных ссылок («🔗 Новые ссылки») с возобновлением после рестарта.
 - `src/bot/handlers/actions/feedback.rs` — обратная связь: копирование сообщений пользователя админам (`copy_message`, альбомы по `media_group_id`) и доставка ответов админа.
 - `src/bot/handlers/menu.rs` — ввод для активного wizard-state: текст, а для обратной связи — сообщения любого типа.
 - `src/bot/keyboards.rs` — inline-клавиатуры.

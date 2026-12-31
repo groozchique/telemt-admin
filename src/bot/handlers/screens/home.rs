@@ -126,7 +126,7 @@ pub async fn show_donation(
         chat_id,
         message_id,
         text.to_string(),
-        crate::bot::keyboards::guide_keyboard(),
+        crate::bot::keyboards::donation_keyboard(),
     )
     .await?;
     Ok(true)

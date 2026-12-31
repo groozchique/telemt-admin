@@ -504,6 +504,36 @@ impl BotMessages {
         )
     }
 
+    /// Проверяет шаблоны выдачи ссылки на типичные ошибки конфигурации.
+    pub fn template_warnings(&self) -> Vec<String> {
+        let mut warnings = Vec::new();
+        for (field, raw) in [
+            (
+                "bot_messages.user_link_template",
+                self.user_link_template.as_deref(),
+            ),
+            (
+                "bot_messages.access_approved_template",
+                self.access_approved_template.as_deref(),
+            ),
+        ] {
+            let Some(template) = Self::non_empty(raw) else {
+                continue;
+            };
+            if !template.contains("{link}") && !template.contains("{{link}}") {
+                warnings.push(format!(
+                    "{field} does not contain `{{link}}` or `{{{{link}}}}` placeholder; proxy link will not be included in the message"
+                ));
+            }
+            if template.contains("{web_link}") || template.contains("{{web_link}}") {
+                warnings.push(format!(
+                    "{field} contains `{{web_link}}`/`{{{{web_link}}}}`, which is not substituted in this template; configure `bot_messages.web_link_template` instead (it is appended automatically)"
+                ));
+            }
+        }
+        warnings
+    }
+
     pub fn request_submitted_or_default(&self) -> &str {
         const DEFAULT: &str = "Заявка отправлена. Ожидайте подтверждения.";
         Self::non_empty(self.request_submitted.as_deref()).unwrap_or(DEFAULT)
@@ -1005,6 +1035,9 @@ impl Config {
         for warning in config.validate_web_sections()? {
             tracing::warn!("{warning}");
         }
+        for warning in config.bot_messages.template_warnings() {
+            tracing::warn!("{warning}");
+        }
         tracing::info!(
             admin_count = config.admin_ids.len(),
             bot_username = ?config.configured_bot_username(),
@@ -1139,12 +1172,12 @@ impl Config {
         Ok(warnings)
     }
 
-    /// Текст выдачи ссылки пользователю: шаблон `user_link_template` + блок WEB-ссылки.
+    /// Текст выдачи ссылки пользователю: блок WEB-ссылки (если настроен) + шаблон `user_link_template`.
     pub fn user_link_message(&self, link: &str) -> String {
         self.with_web_proxy_link(self.bot_messages.user_link_text(link), link)
     }
 
-    /// Текст после авто-одобрения: шаблон `access_approved_template` + блок WEB-ссылки.
+    /// Текст после авто-одобрения: блок WEB-ссылки (если настроен) + шаблон `access_approved_template`.
     pub fn access_approved_message(&self, link: &str) -> String {
         self.with_web_proxy_link(self.bot_messages.access_approved_text(link), link)
     }
@@ -1163,10 +1196,10 @@ impl Config {
         )
     }
 
-    /// Добавляет к тексту блок с WEB-ссылкой, если WEB-прокси настроен.
+    /// Ставит блок с WEB-ссылкой перед текстом с MTProxy-ссылкой, если WEB-прокси настроен.
     pub fn with_web_proxy_link(&self, text: String, native_link: &str) -> String {
         match self.web_proxy_link(native_link) {
-            Some(web_link) => format!("{text}\n\n{}", self.bot_messages.web_link_text(&web_link)),
+            Some(web_link) => format!("{}\n\n{text}", self.bot_messages.web_link_text(&web_link)),
             None => text,
         }
     }
@@ -1238,15 +1271,13 @@ mod tests {
         config.web_proxy.secret_mode = WebSecretMode::Plain;
 
         let text = config.user_link_message(PROXY_LINK);
-        assert!(text.starts_with("Ваша ссылка на прокси:\n\ntg://proxy?"));
-        assert!(text.ends_with(
+        assert!(text.starts_with(
             "WEB-прокси (Telegram Desktop 7.1+, тип WEB):\n\ntg://webproxy?server=lk.example.com&secret=0123456789abcdef0123456789abcdef"
         ));
-        assert!(
-            config
-                .access_approved_message(PROXY_LINK)
-                .starts_with("Доступ одобрен!")
-        );
+        assert!(text.contains("\n\nВаша ссылка на прокси:\n\ntg://proxy?"));
+        let approved = config.access_approved_message(PROXY_LINK);
+        assert!(approved.starts_with("WEB-прокси (Telegram Desktop 7.1+, тип WEB):"));
+        assert!(approved.contains("\n\nДоступ одобрен!"));
     }
 
     #[test]
@@ -1383,7 +1414,7 @@ mod tests {
     }
 
     #[test]
-    fn with_web_proxy_link_appends_block_after_text() {
+    fn with_web_proxy_link_prepends_block_before_text() {
         let mut config = sample_config();
         config.web_proxy.host = Some("lk.example.com".to_string());
 
@@ -1391,8 +1422,9 @@ mod tests {
 
         assert_eq!(
             text,
-            "Ваша ссылка:\n\nX\n\nWEB-прокси (Telegram Desktop 7.1+, тип WEB):\n\n\
-             tg://webproxy?server=lk.example.com&secret=dd0123456789abcdef0123456789abcdef"
+            "WEB-прокси (Telegram Desktop 7.1+, тип WEB):\n\n\
+             tg://webproxy?server=lk.example.com&secret=dd0123456789abcdef0123456789abcdef\n\n\
+             Ваша ссылка:\n\nX"
         );
     }
 
@@ -1404,7 +1436,7 @@ mod tests {
 
         assert_eq!(
             config.with_web_proxy_link("A".to_string(), PROXY_LINK),
-            "A\n\nWEB: tg://webproxy?server=lk.example.com&secret=dd0123456789abcdef0123456789abcdef"
+            "WEB: tg://webproxy?server=lk.example.com&secret=dd0123456789abcdef0123456789abcdef\n\nA"
         );
     }
 
@@ -1571,5 +1603,55 @@ mod tests {
 
         assert_eq!(messages.no_access_status_or_default(), "Custom status");
         assert_eq!(messages.no_access_link_or_default(), "Custom link");
+    }
+
+    #[test]
+    fn template_warnings_empty_for_defaults_and_valid_templates() {
+        assert!(BotMessages::default().template_warnings().is_empty());
+
+        let whitespace = BotMessages {
+            user_link_template: Some("   ".to_string()),
+            access_approved_template: Some("\n\t".to_string()),
+            ..Default::default()
+        };
+        assert!(whitespace.template_warnings().is_empty());
+
+        let valid = BotMessages {
+            user_link_template: Some("Ваша ссылка: {link}".to_string()),
+            access_approved_template: Some("Готово: {{link}}".to_string()),
+            ..Default::default()
+        };
+        assert!(valid.template_warnings().is_empty());
+    }
+
+    #[test]
+    fn template_warnings_detects_missing_link_and_unsupported_web_link() {
+        let missing_link = BotMessages {
+            user_link_template: Some("Используйте WEB".to_string()),
+            ..Default::default()
+        };
+        let warnings = missing_link.template_warnings();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("user_link_template"));
+        assert!(warnings[0].contains("{link}"));
+
+        let web_link_only = BotMessages {
+            access_approved_template: Some("Доступ готов.\n\n{web_link}".to_string()),
+            ..Default::default()
+        };
+        let warnings = web_link_only.template_warnings();
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        assert!(warnings[0].contains("access_approved_template"));
+        assert!(warnings[0].contains("{link}"));
+        assert!(warnings[1].contains("access_approved_template"));
+        assert!(warnings[1].contains("{web_link}"));
+
+        let handlebars_web_link = BotMessages {
+            user_link_template: Some("Ссылка: {link}\n{{web_link}}".to_string()),
+            ..Default::default()
+        };
+        let warnings = handlebars_web_link.template_warnings();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("{web_link}"));
     }
 }

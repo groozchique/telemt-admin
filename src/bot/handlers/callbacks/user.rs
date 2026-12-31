@@ -95,6 +95,16 @@ pub async fn handle_user_action(
             }
             Ok(true)
         }
+        CallbackAction::ShowDonationMessage => {
+            if let Some((chat_id, _)) = callback_message_target(q) {
+                if show_donation(bot, chat_id, None, state).await? {
+                    ack_callback(bot, q.id.clone(), None, false).await?;
+                } else {
+                    ack_callback(bot, q.id.clone(), Some("Раздел недоступен"), false).await?;
+                }
+            }
+            Ok(true)
+        }
         CallbackAction::PromptFeedback => {
             let user_id = q.from.id.0 as i64;
             replace_wizard_state(

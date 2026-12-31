@@ -332,12 +332,12 @@
       const limits = limitsBlock(me.limits);
       if (limits) card.append(limits);
       if (me.links) {
-        card.append(linkBlock("Обычный прокси", me.links.native, "native",
-          "Для телефона и компьютера. Нажмите «Подключить» и подтвердите добавление прокси."));
         if (me.links.web) {
           card.append(linkBlock("WEB-прокси", me.links.web, "web",
             "Маскируется под обычный сайт. Пока работает только в Telegram Desktop 7.1+."));
         }
+        card.append(linkBlock("Обычный прокси", me.links.native, "native",
+          "Для телефона и компьютера. Нажмите «Подключить» и подтвердите добавление прокси."));
       } else {
         card.append(el("p", { class: "danger" }, me.links_error || "Ссылка временно недоступна"));
       }
@@ -518,14 +518,14 @@
       u.activity ? el("p", {}, activityLine(u.activity)) : null,
       syncNote(u.last_sync_error));
     if (data.links) {
-      card.append(
-        el("h3", {}, "Обычная ссылка"), el("div", { class: "link-box" }, data.links.native),
-        el("div", { class: "row" }, el("button", { class: "btn secondary", onclick: () => copy(data.links.native) }, "Копировать")));
       if (data.links.web) {
         card.append(
           el("h3", {}, "WEB-ссылка"), el("div", { class: "link-box" }, data.links.web),
           el("div", { class: "row" }, el("button", { class: "btn secondary", onclick: () => copy(data.links.web) }, "Копировать")));
       }
+      card.append(
+        el("h3", {}, "Обычная ссылка"), el("div", { class: "link-box" }, data.links.native),
+        el("div", { class: "row" }, el("button", { class: "btn secondary", onclick: () => copy(data.links.native) }, "Копировать")));
     } else if (data.links_error) {
       card.append(el("p", { class: "danger" }, data.links_error));
     }

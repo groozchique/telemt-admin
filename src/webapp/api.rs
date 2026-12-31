@@ -17,9 +17,9 @@ use teloxide::prelude::*;
 use super::AppState;
 use super::auth::{WebAppUser, validate_init_data};
 use crate::bot::handlers::{
-    approve_request_and_build_link, build_bot_start_link, build_user_qr_png_bytes,
-    feedback_cooldown_text, perform_hard_ban, send_text_feedback, telemt_username,
-    tg_id_from_telemt_username,
+    approve_request_and_build_link, build_bot_start_link, build_user_link_payload,
+    build_user_qr_png_bytes, feedback_cooldown_text, perform_hard_ban, send_link_payload,
+    send_text_feedback, telemt_username, tg_id_from_telemt_username,
 };
 use crate::db::{InviteToken, RegistrationRequest, RequestStatus};
 use crate::telemt_backend::TelemtUserActivity;
@@ -786,8 +786,8 @@ async fn admin_approve(
             "Заявка не найдена или уже обработана",
         ));
     };
-    let text = app.state.config.user_link_message(&link);
-    let message = match app.bot.send_message(ChatId(request.tg_user_id), text).await {
+    let payload = build_user_link_payload(&app.state.config, &link, false, None);
+    let message = match send_link_payload(&app.bot, ChatId(request.tg_user_id), payload).await {
         Ok(_) => "Заявка одобрена, ссылка отправлена пользователю",
         Err(error) => {
             tracing::warn!(tg_user_id = request.tg_user_id, error = %error, "Mini App: не удалось отправить ссылку пользователю");

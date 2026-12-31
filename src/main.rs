@@ -162,6 +162,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     };
     monitor::spawn_monitor(bot.clone(), state.clone());
     user_notifications::spawn(bot.clone(), state.clone());
+    bot::handlers::resume_link_broadcasts(bot.clone(), state.clone());
     webapp::start(&bot, state.clone(), token).await;
     tracing::info!("Dispatcher initialized, bot is ready");
 

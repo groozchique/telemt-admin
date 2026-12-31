@@ -132,6 +132,55 @@ pub fn guide_keyboard() -> InlineKeyboardMarkup {
     )])
 }
 
+/// Inline-кнопки подключения и поддержки под сообщением со ссылкой на прокси.
+pub fn user_link_keyboard(
+    web_link: Option<&str>,
+    native_link: &str,
+    show_donation: bool,
+) -> Option<InlineKeyboardMarkup> {
+    let mut rows = Vec::new();
+    if let Some(web_url) = web_link.and_then(crate::link::to_telegram_button_url) {
+        rows.push(vec![InlineKeyboardButton::url(
+            "🌐 Подключить WEB",
+            web_url,
+        )]);
+        if let Some(native_url) = crate::link::to_telegram_button_url(native_link) {
+            rows.push(vec![InlineKeyboardButton::url(
+                "🔗 Подключить MTProxy",
+                native_url,
+            )]);
+        }
+    } else if let Some(native_url) = crate::link::to_telegram_button_url(native_link) {
+        rows.push(vec![InlineKeyboardButton::url("🔗 Подключить", native_url)]);
+    }
+    if show_donation {
+        rows.push(vec![InlineKeyboardButton::callback(
+            "💝 Поддержать",
+            CallbackAction::ShowDonationMessage.encode(),
+        )]);
+    }
+    (!rows.is_empty()).then(|| InlineKeyboardMarkup::new(rows))
+}
+
+/// Клавиатура экрана пожертвования: обратная связь и возврат на главный экран.
+pub fn donation_keyboard() -> InlineKeyboardMarkup {
+    InlineKeyboardMarkup::new(vec![
+        vec![feedback_button()],
+        vec![InlineKeyboardButton::callback(
+            "⬅️ Назад",
+            CallbackAction::ShowUserHome.encode(),
+        )],
+    ])
+}
+
+/// Кнопка поддержки под текстовым сообщением рассылки.
+pub fn broadcast_donation_keyboard() -> InlineKeyboardMarkup {
+    InlineKeyboardMarkup::new(vec![vec![InlineKeyboardButton::callback(
+        "💝 Поддержать проект",
+        CallbackAction::ShowDonationMessage.encode(),
+    )]])
+}
+
 pub fn admin_home_keyboard() -> InlineKeyboardMarkup {
     InlineKeyboardMarkup::new(vec![
         vec![
@@ -151,10 +200,14 @@ pub fn admin_home_keyboard() -> InlineKeyboardMarkup {
         vec![
             InlineKeyboardButton::callback("📊 Статистика", CallbackAction::ShowStats.encode()),
             InlineKeyboardButton::callback(
-                "📢 Рассылка",
+                "📢 Сообщение",
                 CallbackAction::PromptBroadcastApproved.encode(),
             ),
         ],
+        vec![InlineKeyboardButton::callback(
+            "🔗 Новые ссылки",
+            CallbackAction::PromptLinkBroadcast.encode(),
+        )],
         vec![
             InlineKeyboardButton::callback("📁 Группы", CallbackAction::ShowGroupsMenu.encode()),
             InlineKeyboardButton::callback(
@@ -715,6 +768,53 @@ pub fn connections_summary_keyboard() -> InlineKeyboardMarkup {
     ])
 }
 
+pub fn confirm_link_broadcast_keyboard(expires_at: i64) -> InlineKeyboardMarkup {
+    InlineKeyboardMarkup::new(vec![vec![
+        InlineKeyboardButton::callback(
+            "✅ Начать рассылку",
+            CallbackAction::StartLinkBroadcast { expires_at }.encode(),
+        ),
+        InlineKeyboardButton::callback("✖️ Отмена", CallbackAction::ShowAdminHome.encode()),
+    ]])
+}
+
+pub fn link_broadcast_status_keyboard(job_id: i64, is_active: bool) -> InlineKeyboardMarkup {
+    let mut rows = Vec::new();
+    if is_active {
+        rows.push(vec![InlineKeyboardButton::callback(
+            "🔄 Обновить",
+            CallbackAction::ShowLinkBroadcastStatus { job_id }.encode(),
+        )]);
+        rows.push(vec![InlineKeyboardButton::callback(
+            "⏹ Остановить",
+            CallbackAction::ConfirmStopLinkBroadcast { job_id }.encode(),
+        )]);
+        rows.push(vec![InlineKeyboardButton::callback(
+            "🏠 Главная",
+            CallbackAction::ShowAdminHome.encode(),
+        )]);
+    } else {
+        rows.push(vec![InlineKeyboardButton::callback(
+            "⬅️ Назад",
+            CallbackAction::ShowAdminHome.encode(),
+        )]);
+    }
+    InlineKeyboardMarkup::new(rows)
+}
+
+pub fn confirm_stop_link_broadcast_keyboard(job_id: i64) -> InlineKeyboardMarkup {
+    InlineKeyboardMarkup::new(vec![vec![
+        InlineKeyboardButton::callback(
+            "✅ Остановить",
+            CallbackAction::StopLinkBroadcast { job_id }.encode(),
+        ),
+        InlineKeyboardButton::callback(
+            "⬅️ Назад",
+            CallbackAction::ShowLinkBroadcastStatus { job_id }.encode(),
+        ),
+    ]])
+}
+
 pub fn cancel_keyboard(back_action: CallbackAction) -> InlineKeyboardMarkup {
     InlineKeyboardMarkup::new(vec![vec![
         InlineKeyboardButton::callback("⬅️ Назад", back_action.encode()),
@@ -747,7 +847,10 @@ pub fn confirm_user_ban_keyboard(tg_user_id: i64, page: i64) -> InlineKeyboardMa
 
 #[cfg(test)]
 mod tests {
-    use super::user_home_keyboard;
+    use super::{
+        broadcast_donation_keyboard, donation_keyboard, link_broadcast_status_keyboard,
+        user_home_keyboard, user_link_keyboard,
+    };
     use crate::bot::handlers::callback_data::CallbackAction;
     use teloxide::types::{InlineKeyboardButtonKind, InlineKeyboardMarkup};
 
@@ -767,5 +870,111 @@ mod tests {
             assert!(has_action(&with, &CallbackAction::ShowDonation));
             assert!(has_action(&without, &CallbackAction::PromptFeedback));
         }
+    }
+
+    #[test]
+    fn link_broadcast_status_keyboard_hides_controls_when_inactive() {
+        let active = link_broadcast_status_keyboard(7, true);
+        assert!(has_action(
+            &active,
+            &CallbackAction::ShowLinkBroadcastStatus { job_id: 7 }
+        ));
+        assert!(has_action(
+            &active,
+            &CallbackAction::ConfirmStopLinkBroadcast { job_id: 7 }
+        ));
+        assert!(has_action(&active, &CallbackAction::ShowAdminHome));
+
+        let inactive = link_broadcast_status_keyboard(7, false);
+        assert!(!has_action(
+            &inactive,
+            &CallbackAction::ShowLinkBroadcastStatus { job_id: 7 }
+        ));
+        assert!(!has_action(
+            &inactive,
+            &CallbackAction::ConfirmStopLinkBroadcast { job_id: 7 }
+        ));
+        assert!(has_action(&inactive, &CallbackAction::ShowAdminHome));
+    }
+
+    #[test]
+    fn user_link_keyboard_shows_web_mtproxy_and_donation() {
+        let kb = user_link_keyboard(
+            Some("tg://webproxy?server=lk.example.com&secret=dd01"),
+            "tg://proxy?server=proxy.example.com&port=443&secret=ee01",
+            true,
+        )
+        .expect("keyboard should be present");
+
+        assert_eq!(kb.inline_keyboard.len(), 3);
+        assert_eq!(kb.inline_keyboard[0][0].text, "🌐 Подключить WEB");
+        assert!(matches!(
+            &kb.inline_keyboard[0][0].kind,
+            InlineKeyboardButtonKind::Url(url)
+                if url.as_str() == "https://t.me/webproxy?server=lk.example.com&secret=dd01"
+        ));
+        assert_eq!(kb.inline_keyboard[1][0].text, "🔗 Подключить MTProxy");
+        assert!(matches!(
+            &kb.inline_keyboard[1][0].kind,
+            InlineKeyboardButtonKind::Url(url)
+                if url.as_str() == "https://t.me/proxy?server=proxy.example.com&port=443&secret=ee01"
+        ));
+        assert_eq!(kb.inline_keyboard[2][0].text, "💝 Поддержать");
+        assert!(matches!(
+            &kb.inline_keyboard[2][0].kind,
+            InlineKeyboardButtonKind::CallbackData(data)
+                if *data == CallbackAction::ShowDonationMessage.encode()
+        ));
+    }
+
+    #[test]
+    fn user_link_keyboard_shows_single_connect_button_without_web_or_donation() {
+        let kb = user_link_keyboard(
+            None,
+            "tg://proxy?server=proxy.example.com&port=443&secret=ee01",
+            false,
+        )
+        .expect("keyboard should be present");
+
+        assert_eq!(kb.inline_keyboard.len(), 1);
+        assert_eq!(kb.inline_keyboard[0][0].text, "🔗 Подключить");
+        assert!(matches!(
+            &kb.inline_keyboard[0][0].kind,
+            InlineKeyboardButtonKind::Url(url)
+                if url.as_str() == "https://t.me/proxy?server=proxy.example.com&port=443&secret=ee01"
+        ));
+    }
+
+    #[test]
+    fn donation_keyboard_has_feedback_and_back_rows() {
+        let kb = donation_keyboard();
+
+        assert_eq!(kb.inline_keyboard.len(), 2);
+        assert_eq!(kb.inline_keyboard[0][0].text, "✉️ Обратная связь");
+        assert!(matches!(
+            &kb.inline_keyboard[0][0].kind,
+            InlineKeyboardButtonKind::CallbackData(data)
+                if *data == CallbackAction::PromptFeedback.encode()
+        ));
+        assert_eq!(kb.inline_keyboard[1][0].text, "⬅️ Назад");
+        assert!(matches!(
+            &kb.inline_keyboard[1][0].kind,
+            InlineKeyboardButtonKind::CallbackData(data)
+                if *data == CallbackAction::ShowUserHome.encode()
+        ));
+    }
+
+    #[test]
+    fn broadcast_donation_keyboard_opens_new_donation_message() {
+        let kb = broadcast_donation_keyboard();
+
+        assert_eq!(kb.inline_keyboard.len(), 1);
+        assert_eq!(kb.inline_keyboard[0].len(), 1);
+        assert_eq!(kb.inline_keyboard[0][0].text, "💝 Поддержать проект");
+        assert!(matches!(
+            &kb.inline_keyboard[0][0].kind,
+            InlineKeyboardButtonKind::CallbackData(data)
+                if *data == CallbackAction::ShowDonationMessage.encode()
+        ));
     }
 }

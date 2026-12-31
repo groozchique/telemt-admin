@@ -9,7 +9,11 @@ pub mod users;
 pub use access::{
     approve_request_and_build_link, perform_hard_ban, process_invite_token, send_user_link,
 };
-pub use broadcast::broadcast_to_approved_users;
+pub(crate) use access::{build_user_link_payload, send_link_payload};
+pub(crate) use broadcast::{
+    broadcast_to_approved_users, format_link_broadcast_summary, resume_link_broadcasts,
+    spawn_link_broadcast,
+};
 pub use feedback::{
     FeedbackStep, feedback_cooldown_text, feedback_step, send_feedback_reply, send_text_feedback,
     send_user_feedback,

@@ -143,6 +143,41 @@ impl Db {
         .await
         .map_err(|e| anyhow::anyhow!("Миграция user_notifications: {}", e))?;
 
+        sqlx::query(
+            r#"
+            CREATE TABLE IF NOT EXISTS link_broadcast_jobs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                created_by INTEGER NOT NULL,
+                status TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                started_at INTEGER,
+                finished_at INTEGER
+            );
+            CREATE INDEX IF NOT EXISTS idx_link_broadcast_jobs_status
+                ON link_broadcast_jobs(status);
+            DROP INDEX IF EXISTS idx_link_broadcast_single_active;
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_link_broadcast_single_active
+                ON link_broadcast_jobs(1)
+                WHERE status IN ('pending', 'running');
+
+            CREATE TABLE IF NOT EXISTS link_broadcast_recipients (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                job_id INTEGER NOT NULL,
+                tg_user_id INTEGER NOT NULL,
+                state TEXT NOT NULL,
+                attempts INTEGER NOT NULL DEFAULT 0,
+                last_error TEXT,
+                sent_at INTEGER,
+                UNIQUE(job_id, tg_user_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_link_broadcast_recipients_pending
+                ON link_broadcast_recipients(job_id, state, id);
+            "#,
+        )
+        .execute(&self.pool)
+        .await
+        .map_err(|e| anyhow::anyhow!("Миграция link_broadcasts: {}", e))?;
+
         Ok(())
     }
 

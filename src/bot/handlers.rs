@@ -23,7 +23,8 @@ pub use state::BotState;
 
 // Доменные операции, которые переиспользует Mini App (`src/webapp`).
 pub(crate) use actions::{
-    approve_request_and_build_link, feedback_cooldown_text, perform_hard_ban, send_text_feedback,
+    approve_request_and_build_link, build_user_link_payload, feedback_cooldown_text,
+    perform_hard_ban, resume_link_broadcasts, send_link_payload, send_text_feedback,
 };
 pub(crate) use shared::{build_bot_start_link, build_user_qr_png_bytes};
 pub(crate) use state::{telemt_username, tg_id_from_telemt_username};

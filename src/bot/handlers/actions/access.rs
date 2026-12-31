@@ -179,13 +179,59 @@ async fn send_invite_token_error_message(
     Ok(())
 }
 
-async fn send_existing_user_link_message(
+#[derive(Debug, Clone)]
+pub(crate) struct UserLinkPayload {
+    pub text: String,
+    pub keyboard: Option<teloxide::types::InlineKeyboardMarkup>,
+}
+
+pub(crate) fn build_user_link_payload(
+    config: &crate::config::Config,
+    native_link: &str,
+    approved: bool,
+    status_lines: Option<&str>,
+) -> UserLinkPayload {
+    let mut text = if approved {
+        config.access_approved_message(native_link)
+    } else {
+        config.user_link_message(native_link)
+    };
+    if let Some(status) = status_lines {
+        text = format!("{text}\n\n{status}");
+    }
+    let keyboard = crate::bot::keyboards::user_link_keyboard(
+        config.web_proxy_link(native_link).as_deref(),
+        native_link,
+        config.bot_messages.donation_text().is_some(),
+    );
+    UserLinkPayload { text, keyboard }
+}
+
+pub(crate) async fn send_link_payload(
     bot: &Bot,
     chat_id: ChatId,
+    payload: UserLinkPayload,
+) -> Result<teloxide::types::Message, teloxide::RequestError> {
+    let mut request = bot
+        .send_message(chat_id, payload.text)
+        .link_preview_options(teloxide::types::LinkPreviewOptions {
+            is_disabled: true,
+            url: None,
+            prefer_small_media: false,
+            prefer_large_media: false,
+            show_above_text: false,
+        });
+    if let Some(keyboard) = payload.keyboard {
+        request = request.reply_markup(keyboard);
+    }
+    request.await
+}
+
+pub(crate) async fn build_existing_user_link_payload(
     state: &BotState,
     telemt_user: &str,
     secret: &str,
-) -> HandlerResult {
+) -> Result<UserLinkPayload, anyhow::Error> {
     let secret_opt = (!secret.is_empty()).then_some(secret);
     // Ссылка и срок с трафиком — независимые запросы к telemt.
     let (link, status) = tokio::join!(
@@ -194,11 +240,23 @@ async fn send_existing_user_link_message(
             .build_user_link(telemt_user, secret_opt),
         access_status_lines(state, telemt_user, secret_opt),
     );
-    let mut text = state.config.user_link_message(&link?);
-    if let Some(status) = status {
-        text = format!("{text}\n\n{status}");
-    }
-    bot.send_message(chat_id, text).await?;
+    Ok(build_user_link_payload(
+        &state.config,
+        &link?,
+        false,
+        status.as_deref(),
+    ))
+}
+
+async fn send_existing_user_link_message(
+    bot: &Bot,
+    chat_id: ChatId,
+    state: &BotState,
+    telemt_user: &str,
+    secret: &str,
+) -> HandlerResult {
+    let payload = build_existing_user_link_payload(state, telemt_user, secret).await?;
+    send_link_payload(bot, chat_id, payload).await?;
     Ok(())
 }
 
@@ -412,8 +470,8 @@ pub async fn process_invite_token(
                         .telemt_backend
                         .build_user_link(&telemt_username(tg_user_id), sec)
                         .await?;
-                    bot.send_message(msg.chat.id, state.config.user_link_message(&link))
-                        .await?;
+                    let payload = build_user_link_payload(&state.config, &link, false, None);
+                    send_link_payload(bot, msg.chat.id, payload).await?;
                     clear_wizard_state(state, tg_user_id).await?;
                 }
                 RegisterResult::Rejected => {
@@ -452,8 +510,8 @@ pub async fn process_invite_token(
                 Some(consumed.id),
             )
             .await?;
-            bot.send_message(msg.chat.id, state.config.access_approved_message(&link))
-                .await?;
+            let payload = build_user_link_payload(&state.config, &link, true, None);
+            send_link_payload(bot, msg.chat.id, payload).await?;
             notify_auto_approve(
                 bot,
                 state,
@@ -497,8 +555,8 @@ pub async fn send_user_link(
                     None,
                 )
                 .await?;
-                bot.send_message(chat_id, state.config.user_link_message(&link))
-                    .await?;
+                let payload = build_user_link_payload(&state.config, &link, false, None);
+                send_link_payload(bot, chat_id, payload).await?;
             } else if try_auto_import_remote_user_by_tg_id(
                 state,
                 tg_user_id,

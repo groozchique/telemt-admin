@@ -182,6 +182,7 @@ async fn send_invite_token_error_message(
 #[derive(Debug, Clone)]
 pub(crate) struct UserLinkPayload {
     pub text: String,
+    pub parse_mode: Option<teloxide::types::ParseMode>,
     pub keyboard: Option<teloxide::types::InlineKeyboardMarkup>,
 }
 
@@ -196,15 +197,25 @@ pub(crate) fn build_user_link_payload(
     } else {
         config.user_link_message(native_link)
     };
+    let parse_mode =
+        crate::config::text_uses_html(&text).then_some(teloxide::types::ParseMode::Html);
     if let Some(status) = status_lines {
-        text = format!("{text}\n\n{status}");
+        if parse_mode.is_some() {
+            text = format!("{text}\n\n{}", crate::config::escape_html(status));
+        } else {
+            text = format!("{text}\n\n{status}");
+        }
     }
     let keyboard = crate::bot::keyboards::user_link_keyboard(
         config.web_proxy_link(native_link).as_deref(),
         native_link,
         config.bot_messages.donation_text().is_some(),
     );
-    UserLinkPayload { text, keyboard }
+    UserLinkPayload {
+        text,
+        parse_mode,
+        keyboard,
+    }
 }
 
 pub(crate) async fn send_link_payload(
@@ -216,7 +227,7 @@ pub(crate) async fn send_link_payload(
         bot,
         chat_id,
         payload.text,
-        None,
+        payload.parse_mode,
         true,
         payload.keyboard,
     )
@@ -612,5 +623,79 @@ async fn notify_user_access_revoked(bot: &Bot, state: &BotState, tg_user_id: i64
             error = %error,
             "Failed to notify user about revoked access"
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::build_user_link_payload;
+    use crate::config::{
+        BotMessages, Config, NotificationsConfig, SecurityConfig, TelemtApiConfig,
+        UserNotificationsConfig, WebAppConfig, WebProxyConfig,
+    };
+    use std::path::PathBuf;
+    use teloxide::types::ParseMode;
+
+    const PROXY_LINK: &str = "tg://proxy?server=proxy.example.com&port=443&secret=ee0123456789abcdef0123456789abcdef6578616d706c652e636f6d";
+
+    fn sample_config() -> Config {
+        Config {
+            bot_token: Some("token".to_string()),
+            bot_username: Some("TelemtAdmin".to_string()),
+            admin_ids: vec![1],
+            telemt_config_path: PathBuf::from("/tmp/telemt.toml"),
+            db_path: PathBuf::from("/tmp/state.db"),
+            service_name: "telemt.service".to_string(),
+            users_page_size: 10,
+            security: SecurityConfig::default(),
+            telemt_api: TelemtApiConfig::default(),
+            notifications: NotificationsConfig::default(),
+            bot_messages: BotMessages::default(),
+            runtime: None,
+            web_proxy: WebProxyConfig::default(),
+            webapp: WebAppConfig::default(),
+            user_notifications: UserNotificationsConfig::default(),
+        }
+    }
+
+    #[test]
+    fn build_user_link_payload_sets_html_parse_mode_and_escapes_status() {
+        let mut config = sample_config();
+        config.web_proxy.host = Some("lk.example.com".to_string());
+
+        let payload = build_user_link_payload(
+            &config,
+            PROXY_LINK,
+            false,
+            Some("Трафик: <10 ГБ> & срок > 0"),
+        );
+
+        assert_eq!(payload.parse_mode, Some(ParseMode::Html));
+        assert!(
+            payload
+                .text
+                .contains("Рекомендуемый вариант: <a href=\"https://t.me/webproxy?")
+        );
+        assert!(
+            payload
+                .text
+                .contains("Запасной вариант: <a href=\"https://t.me/proxy?")
+        );
+        assert!(
+            payload
+                .text
+                .ends_with("\n\nТрафик: &lt;10 ГБ&gt; &amp; срок &gt; 0")
+        );
+    }
+
+    #[test]
+    fn build_user_link_payload_keeps_plain_text_for_plain_custom_template() {
+        let mut config = sample_config();
+        config.bot_messages.user_link_template = Some("Ссылка: {link}".to_string());
+
+        let payload = build_user_link_payload(&config, PROXY_LINK, false, Some("A & B"));
+
+        assert_eq!(payload.parse_mode, None);
+        assert_eq!(payload.text, format!("Ссылка: {PROXY_LINK}\n\nA & B"));
     }
 }

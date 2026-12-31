@@ -7,8 +7,51 @@ use crate::runtime::RuntimeMode;
 
 /// Лениво инициализированный Handlebars registry для рендеринга шаблонов.
 fn handlebars_registry() -> handlebars::Handlebars<'static> {
-    handlebars::Handlebars::new()
+    let mut hb = handlebars::Handlebars::new();
+    hb.register_escape_fn(handlebars::no_escape);
+    hb
 }
+
+pub(crate) fn escape_html(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+pub(crate) fn text_uses_html(text: &str) -> bool {
+    const TAGS: &[&str] = &[
+        "<a ",
+        "<b>",
+        "<i>",
+        "<code>",
+        "<code ",
+        "<pre>",
+        "<pre ",
+        "<u>",
+        "<s>",
+        "<blockquote",
+        "<tg-spoiler>",
+        "<tg-emoji ",
+    ];
+    TAGS.iter().any(|tag| text.contains(tag))
+}
+
+const DEFAULT_WEB_LINK_TEMPLATE: &str =
+    "Рекомендуемый вариант: <a href=\"{web_link}\">WEB-proxy</a>";
+const DEFAULT_USER_LINK_TEMPLATE: &str = "Запасной вариант: <a href=\"{link}\">MTProxy</a>";
+const DEFAULT_USER_LINK_STANDALONE_TEMPLATE: &str =
+    "Ваша ссылка на прокси: <a href=\"{link}\">MTProxy</a>";
+const DEFAULT_ACCESS_APPROVED_TEMPLATE: &str = "Запасной вариант: <a href=\"{link}\">MTProxy</a>";
+const DEFAULT_ACCESS_APPROVED_STANDALONE_TEMPLATE: &str =
+    "Доступ одобрен! Ваша ссылка для подключения: <a href=\"{link}\">MTProxy</a>";
 
 /// Путь к конфигу по умолчанию.
 pub const DEFAULT_CONFIG_PATH: &str = "/etc/telemt-admin.toml";
@@ -477,30 +520,57 @@ impl BotMessages {
         Self::non_empty(self.invite_followup_prompt.as_deref()).unwrap_or(DEFAULT)
     }
 
-    pub fn user_link_text(&self, link: &str) -> String {
-        const DEFAULT: &str = "Ваша ссылка на прокси:\n\n{link}";
-        Self::render_template(
-            self.user_link_template.as_deref(),
-            DEFAULT,
-            &[("link", link.to_string())],
-        )
+    fn format_link_for_template(template: &str, raw_link: &str) -> String {
+        if text_uses_html(template) {
+            let normalized = crate::link::to_telegram_button_url(raw_link)
+                .map(|url| url.to_string())
+                .unwrap_or_else(|| raw_link.to_string());
+            escape_html(&normalized)
+        } else {
+            raw_link.to_string()
+        }
+    }
+
+    fn render_link_template(
+        template: Option<&str>,
+        default: &str,
+        key: &str,
+        raw_link: &str,
+    ) -> String {
+        let effective = Self::non_empty(template).unwrap_or(default);
+        let value = Self::format_link_for_template(effective, raw_link);
+        Self::render_template(Some(effective), default, &[(key, value)])
+    }
+
+    pub fn user_link_text(&self, link: &str, has_web_proxy: bool) -> String {
+        let default = if has_web_proxy {
+            DEFAULT_USER_LINK_TEMPLATE
+        } else {
+            DEFAULT_USER_LINK_STANDALONE_TEMPLATE
+        };
+        Self::render_link_template(self.user_link_template.as_deref(), default, "link", link)
     }
 
     pub fn web_link_text(&self, web_link: &str) -> String {
-        const DEFAULT: &str = "WEB-прокси (Telegram Desktop 7.1+, тип WEB):\n\n{web_link}";
-        Self::render_template(
+        Self::render_link_template(
             self.web_link_template.as_deref(),
-            DEFAULT,
-            &[("web_link", web_link.to_string())],
+            DEFAULT_WEB_LINK_TEMPLATE,
+            "web_link",
+            web_link,
         )
     }
 
-    pub fn access_approved_text(&self, link: &str) -> String {
-        const DEFAULT: &str = "Доступ одобрен! Ваша ссылка для подключения:\n\n{link}";
-        Self::render_template(
+    pub fn access_approved_text(&self, link: &str, has_web_proxy: bool) -> String {
+        let default = if has_web_proxy {
+            DEFAULT_ACCESS_APPROVED_TEMPLATE
+        } else {
+            DEFAULT_ACCESS_APPROVED_STANDALONE_TEMPLATE
+        };
+        Self::render_link_template(
             self.access_approved_template.as_deref(),
-            DEFAULT,
-            &[("link", link.to_string())],
+            default,
+            "link",
+            link,
         )
     }
 
@@ -1174,12 +1244,17 @@ impl Config {
 
     /// Текст выдачи ссылки пользователю: блок WEB-ссылки (если настроен) + шаблон `user_link_template`.
     pub fn user_link_message(&self, link: &str) -> String {
-        self.with_web_proxy_link(self.bot_messages.user_link_text(link), link)
+        let has_web_proxy = self.web_proxy_link(link).is_some();
+        self.with_web_proxy_link(self.bot_messages.user_link_text(link, has_web_proxy), link)
     }
 
     /// Текст после авто-одобрения: блок WEB-ссылки (если настроен) + шаблон `access_approved_template`.
     pub fn access_approved_message(&self, link: &str) -> String {
-        self.with_web_proxy_link(self.bot_messages.access_approved_text(link), link)
+        let has_web_proxy = self.web_proxy_link(link).is_some();
+        self.with_web_proxy_link(
+            self.bot_messages.access_approved_text(link, has_web_proxy),
+            link,
+        )
     }
 
     /// WEB-ссылка (`tg://webproxy`) для пользователя, вычисленная из его обычной ссылки.
@@ -1199,7 +1274,16 @@ impl Config {
     /// Ставит блок с WEB-ссылкой перед текстом с MTProxy-ссылкой, если WEB-прокси настроен.
     pub fn with_web_proxy_link(&self, text: String, native_link: &str) -> String {
         match self.web_proxy_link(native_link) {
-            Some(web_link) => format!("{}\n\n{text}", self.bot_messages.web_link_text(&web_link)),
+            Some(web_link) => {
+                let web_block = self.bot_messages.web_link_text(&web_link);
+                let web_is_html = text_uses_html(&web_block);
+                let text_is_html = text_uses_html(&text);
+                match (web_is_html, text_is_html) {
+                    (true, false) => format!("{web_block}\n\n{}", escape_html(&text)),
+                    (false, true) => format!("{}\n\n{text}", escape_html(&web_block)),
+                    _ => format!("{web_block}\n\n{text}"),
+                }
+            }
             None => text,
         }
     }
@@ -1267,17 +1351,63 @@ mod tests {
     #[test]
     fn link_messages_use_templates_and_web_block() {
         let mut config = sample_config();
+        let expected_mtproxy_href = "https://t.me/proxy?server=proxy.example.com&amp;port=443&amp;secret=ee0123456789abcdef0123456789abcdef6578616d706c652e636f6d";
+
+        // Without WEB proxy configured: standalone defaults.
+        assert_eq!(
+            config.user_link_message(PROXY_LINK),
+            format!("Ваша ссылка на прокси: <a href=\"{expected_mtproxy_href}\">MTProxy</a>")
+        );
+        assert_eq!(
+            config.access_approved_message(PROXY_LINK),
+            format!(
+                "Доступ одобрен! Ваша ссылка для подключения: <a href=\"{expected_mtproxy_href}\">MTProxy</a>"
+            )
+        );
+
+        // With WEB proxy configured: recommended WEB-proxy + fallback MTProxy.
         config.web_proxy.host = Some("lk.example.com".to_string());
         config.web_proxy.secret_mode = WebSecretMode::Plain;
 
-        let text = config.user_link_message(PROXY_LINK);
-        assert!(text.starts_with(
-            "WEB-прокси (Telegram Desktop 7.1+, тип WEB):\n\ntg://webproxy?server=lk.example.com&secret=0123456789abcdef0123456789abcdef"
+        let expected_web_href = "https://t.me/webproxy?server=lk.example.com&amp;secret=0123456789abcdef0123456789abcdef";
+        let expected_combined = format!(
+            "Рекомендуемый вариант: <a href=\"{expected_web_href}\">WEB-proxy</a>\n\n\
+             Запасной вариант: <a href=\"{expected_mtproxy_href}\">MTProxy</a>"
+        );
+        assert_eq!(config.user_link_message(PROXY_LINK), expected_combined);
+        assert_eq!(
+            config.access_approved_message(PROXY_LINK),
+            expected_combined
+        );
+    }
+
+    #[test]
+    fn html_helpers_and_plain_text_custom_templates() {
+        assert_eq!(
+            super::escape_html("a & b <c> \"d\""),
+            "a &amp; b &lt;c&gt; &quot;d&quot;"
+        );
+        assert!(super::text_uses_html(
+            "Запасной вариант: <a href=\"https://t.me/proxy\">MTProxy</a>"
         ));
-        assert!(text.contains("\n\nВаша ссылка на прокси:\n\ntg://proxy?"));
-        let approved = config.access_approved_message(PROXY_LINK);
-        assert!(approved.starts_with("WEB-прокси (Telegram Desktop 7.1+, тип WEB):"));
-        assert!(approved.contains("\n\nДоступ одобрен!"));
+        assert!(super::text_uses_html("<b>bold</b>"));
+        assert!(!super::text_uses_html("Ваша ссылка: tg://proxy?a=1&b=2"));
+
+        let mut config = sample_config();
+        config.bot_messages.user_link_template = Some("Ваша ссылка: {link}".to_string());
+        let plain = config.user_link_message(PROXY_LINK);
+        assert_eq!(plain, format!("Ваша ссылка: {PROXY_LINK}"));
+        assert!(!super::text_uses_html(&plain));
+
+        // Plain-text custom user_link_template + default HTML web_link_template escapes plain part.
+        config.web_proxy.host = Some("lk.example.com".to_string());
+        let mixed = config.user_link_message(PROXY_LINK);
+        assert!(super::text_uses_html(&mixed));
+        assert!(
+            mixed.contains(
+                "Ваша ссылка: tg://proxy?server=proxy.example.com&amp;port=443&amp;secret="
+            )
+        );
     }
 
     #[test]
@@ -1418,13 +1548,12 @@ mod tests {
         let mut config = sample_config();
         config.web_proxy.host = Some("lk.example.com".to_string());
 
-        let text = config.with_web_proxy_link("Ваша ссылка:\n\nX".to_string(), PROXY_LINK);
+        let text = config.with_web_proxy_link("Ваша ссылка <1 & 2>:\n\nX".to_string(), PROXY_LINK);
 
         assert_eq!(
             text,
-            "WEB-прокси (Telegram Desktop 7.1+, тип WEB):\n\n\
-             tg://webproxy?server=lk.example.com&secret=dd0123456789abcdef0123456789abcdef\n\n\
-             Ваша ссылка:\n\nX"
+            "Рекомендуемый вариант: <a href=\"https://t.me/webproxy?server=lk.example.com&amp;secret=dd0123456789abcdef0123456789abcdef\">WEB-proxy</a>\n\n\
+             Ваша ссылка &lt;1 &amp; 2&gt;:\n\nX"
         );
     }
 

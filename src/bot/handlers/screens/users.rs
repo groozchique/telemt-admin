@@ -106,13 +106,22 @@ pub async fn send_user_qr_to_admin(
         .build_user_link(telemt_username, secret_opt)
         .await?;
     let qr_png = build_user_qr_png_bytes(&link)?;
-    let mut caption = format!("👤 {} ({})", user_display_name(user), user.tg_user_id);
+    let mut caption = format!(
+        "👤 {} ({})",
+        crate::config::escape_html(&user_display_name(user)),
+        user.tg_user_id
+    );
     if let Some(web_link) = state.config.web_proxy_link(&link) {
+        let web_block = state.config.bot_messages.web_link_text(&web_link);
         caption.push_str("\n\n");
-        caption.push_str(&state.config.bot_messages.web_link_text(&web_link));
+        if crate::config::text_uses_html(&web_block) {
+            caption.push_str(&web_block);
+        } else {
+            caption.push_str(&crate::config::escape_html(&web_block));
+        }
     }
     caption.push_str("\n\n🔗 ");
-    caption.push_str(&link);
+    caption.push_str(&crate::config::escape_html(&link));
 
     if let Some((chat_id, _)) = callback_message_target(q) {
         bot.send_photo(
@@ -120,6 +129,7 @@ pub async fn send_user_qr_to_admin(
             InputFile::memory(qr_png).file_name(format!("telemt-proxy-{}.png", user.tg_user_id)),
         )
         .caption(caption)
+        .parse_mode(teloxide::types::ParseMode::Html)
         .await?;
     }
     Ok(())

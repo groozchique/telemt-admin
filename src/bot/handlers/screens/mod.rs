@@ -31,13 +31,24 @@ async fn upsert_screen(
     reply_markup: InlineKeyboardMarkup,
 ) -> HandlerResult {
     if let Some(message_id) = message_id {
-        bot.edit_message_text(chat_id, message_id, text)
-            .reply_markup(reply_markup)
-            .await?;
+        crate::bot::styled_markup::edit_message_text_styled(
+            bot,
+            chat_id,
+            message_id,
+            text,
+            reply_markup,
+        )
+        .await?;
     } else {
-        bot.send_message(chat_id, text)
-            .reply_markup(reply_markup)
-            .await?;
+        crate::bot::styled_markup::send_message_styled(
+            bot,
+            chat_id,
+            text,
+            None,
+            false,
+            Some(reply_markup),
+        )
+        .await?;
     }
     Ok(())
 }

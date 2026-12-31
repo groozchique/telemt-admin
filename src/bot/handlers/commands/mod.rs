@@ -290,12 +290,18 @@ async fn start_cmd(bot: Bot, msg: Message, state: BotState) -> HandlerResult {
         .filter(|s| !s.is_empty())
     {
         clear_wizard_state(&state, user_id).await?;
-        bot.send_message(msg.chat.id, stub)
-            .reply_markup(crate::bot::keyboards::user_home_keyboard(
+        crate::bot::styled_markup::send_message_styled(
+            &bot,
+            msg.chat.id,
+            stub.to_string(),
+            None,
+            false,
+            Some(crate::bot::keyboards::user_home_keyboard(
                 false,
                 state.config.bot_messages.donation_text().is_some(),
-            ))
-            .await?;
+            )),
+        )
+        .await?;
         return Ok(());
     }
 

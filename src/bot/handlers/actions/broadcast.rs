@@ -6,7 +6,6 @@ use crate::bot::handlers::state::{BotState, clear_wizard_state};
 use crate::db::LinkBroadcastSummary;
 use std::time::Duration;
 use teloxide::RequestError;
-use teloxide::payloads::SendMessageSetters;
 use teloxide::prelude::{Bot, ChatId, Message, Requester};
 use teloxide::types::ParseMode;
 use teloxide::utils::render::RenderMessageTextHelper;
@@ -43,22 +42,20 @@ pub async fn broadcast_to_approved_users(
     let mut failed: u64 = 0;
 
     for tg_user_id in ids {
-        let send_result = if let Some(html) = msg.html_text() {
-            let trimmed_html = html.trim();
-            let mut req = bot
-                .send_message(ChatId(tg_user_id), trimmed_html)
-                .parse_mode(ParseMode::Html);
-            if let Some(keyboard) = donation_keyboard.clone() {
-                req = req.reply_markup(keyboard);
-            }
-            req.await
+        let (body, parse_mode) = if let Some(html) = msg.html_text() {
+            (html.trim().to_string(), Some(ParseMode::Html))
         } else {
-            let mut req = bot.send_message(ChatId(tg_user_id), trimmed);
-            if let Some(keyboard) = donation_keyboard.clone() {
-                req = req.reply_markup(keyboard);
-            }
-            req.await
+            (trimmed.to_string(), None)
         };
+        let send_result = crate::bot::styled_markup::send_message_styled(
+            bot,
+            ChatId(tg_user_id),
+            body,
+            parse_mode,
+            false,
+            donation_keyboard.clone(),
+        )
+        .await;
 
         match send_result {
             Ok(_) => ok += 1,

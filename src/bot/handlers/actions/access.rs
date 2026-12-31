@@ -212,19 +212,15 @@ pub(crate) async fn send_link_payload(
     chat_id: ChatId,
     payload: UserLinkPayload,
 ) -> Result<teloxide::types::Message, teloxide::RequestError> {
-    let mut request = bot
-        .send_message(chat_id, payload.text)
-        .link_preview_options(teloxide::types::LinkPreviewOptions {
-            is_disabled: true,
-            url: None,
-            prefer_small_media: false,
-            prefer_large_media: false,
-            show_above_text: false,
-        });
-    if let Some(keyboard) = payload.keyboard {
-        request = request.reply_markup(keyboard);
-    }
-    request.await
+    crate::bot::styled_markup::send_message_styled(
+        bot,
+        chat_id,
+        payload.text,
+        None,
+        true,
+        payload.keyboard,
+    )
+    .await
 }
 
 pub(crate) async fn build_existing_user_link_payload(
